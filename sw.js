@@ -1,1 +1,56 @@
-const CACHE='kaab-v46';const CORE=["./index.html","./manifest-v46.webmanifest","./manifest.webmanifest","./apple-touch-icon.png","./apple-touch-icon-v46.png","./icon-192-v46.png","./icon-512-v46.png","./icon-maskable-512-v46.png","./favicon-32-v46.png","./favicon-48-v46.png"];self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(CORE)).then(()=>self.skipWaiting())));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('kaab-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return; e.respondWith(fetch(e.request).then(r=>{if(r.ok||r.type==='opaque'){const copy=r.clone();e.waitUntil(caches.open(CACHE).then(c=>c.put(e.request,copy)).catch(()=>{}));}return r;}).catch(async()=>await caches.match(e.request)||(e.request.mode==='navigate'?await caches.match('./index.html'):Response.error())));});
+      const response = await fetch(key, { cache: 'no-cache' });
+      if (canCache(response, key)) await cache.put(key, response);
+    }));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    // The old kaab-v46 cache may be shared with another app. Leave it intact.
+    const names = await caches.keys();
+    const outdated = names.filter(name => name.startsWith(prefix) && name !== cacheName);
+    await Promise.all(outdated.map(name => caches.delete(name)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  if (request.method !== 'GET' || request.headers.has('range')) return;
+  const url = new URL(request.url);
+  url.search = '';
+  url.hash = '';
+  const isApp = request.mode === 'navigate' && (url.href === scope || url.href === shell);
+  if (!isApp && !assets.has(url.href)) return;
+  const key = isApp ? shell : url.href;
+
+  // Always check the network for a newer release. On a slow connection the
+  // cached version can open while the new version finishes downloading.
+  const stored = caches.open(cacheName).then(cache => cache.match(key)).catch(() => undefined);
+  const network = fetch(request, { cache: 'no-cache' });
+  event.waitUntil(network.then(async response => {
+    if (!canCache(response, key)) return;
+    const copy = response.clone();
+    const cache = await caches.open(cacheName);
+    await cache.put(key, copy);
+  }).catch(() => {}));
+
+  event.respondWith((async () => {
+    let timer;
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => resolve(stored), 4500);
+    });
+    try {
+      const response = await Promise.race([network, timeout]) || await network;
+      if (response.status >= 500) return (await stored) || response;
+      return response;
+    } catch (error) {
+      const saved = await stored;
+      if (saved) return saved;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  })());
+});
